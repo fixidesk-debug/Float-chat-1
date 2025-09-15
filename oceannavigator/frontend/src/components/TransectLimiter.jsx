@@ -1,78 +1,81 @@
-import React, { useState, useEffect } from "react";
-import { Form } from "react-bootstrap";
+import React from "react";
 import NumberBox from "./NumberBox.jsx";
+import { Form } from "react-bootstrap";
 import PropTypes from "prop-types";
+
 import { withTranslation } from "react-i18next";
 
-const TransectLimiter = ({
-  id,
-  title,
-  parameter,
-  state: propState,
-  onUpdate,
-  t: _,
-}) => {
-  // Determine initial limit and value from propState
-  const initialLimit = !(isNaN(propState) || propState === false);
-  const initialValue = initialLimit ? parseInt(propState, 10) : 200;
+class TransectLimiter extends React.Component {
+  constructor(props) {
+    super(props);
 
-  const [limit, setLimit] = useState(initialLimit);
-  const [value, setValue] = useState(initialValue);
-
-  // Sync local state when propState changes
-  useEffect(() => {
-    if (isNaN(propState) || propState === false) {
-      setLimit(false);
-      setValue(200);
+    if (isNaN(this.props.state) || this.props.state == false) {
+      this.state = {
+        limit: false,
+        value: 200,
+      };
     } else {
-      setLimit(true);
-      setValue(parseInt(propState, 10));
+      this.state = {
+        limit: true,
+        value: parseInt(this.props.state),
+      };
     }
-  }, [propState]);
 
-  const handleChecked = (e) => {
-    const checked = e.target.checked;
-    setLimit(checked);
-    if (checked) {
-      onUpdate(id, value);
+    // Function bindings
+    this.enableChecked = this.enableChecked.bind(this);
+    this.onUpdate = this.onUpdate.bind(this);
+  }
+
+  enableChecked(e) {
+    this.setState({
+      limit: e.target.checked,
+    });
+    if (e.target.checked) {
+      this.props.onUpdate(this.props.id, this.state.value);
     } else {
-      onUpdate(id, false);
+      this.props.onUpdate(this.props.id, false);
     }
-  };
+  }
 
-  const handleValueUpdate = (_key, newValue) => {
-    setValue(newValue);
-    onUpdate(id, newValue);
-  };
+  onUpdate(key, value) {
+    this.props.onUpdate(this.props.id, value);
+  }
 
-  return (
-    <div className="TransectLimiter">
-      <Form.Check
-        type="checkbox"
-        checked={limit}
-        onChange={handleChecked}
-        label={title}
-      />
+  updateParent() {
+    this.props.onUpdate(this.props.id, this.state.value);
+  }
 
-      {limit && (
-        <NumberBox
-          id="depth"
-          state={value}
-          onUpdate={handleValueUpdate}
-          title={parameter}
+  render() {
+    return (
+      <div className="TransectLimiter">
+        
+
+        <Form.Check
+          type="checkbox"
+          checked={this.state.limit}
+          onChange={this.enableChecked}
+          label={this.props.title}
         />
-      )}
-    </div>
-  );
-};
 
+        <div style={{ display: this.state.limit ? "block" : "none" }}>
+          <NumberBox
+            key="depth"
+            id="depth"
+            state={this.state.value}
+            onUpdate={this.onUpdate}
+            title={this.props.parameter}
+          />
+        </div>
+      </div>
+    );
+  }
+}
+
+//***********************************************************************
 TransectLimiter.propTypes = {
-  id: PropTypes.string.isRequired,
-  title: PropTypes.string,
-  parameter: PropTypes.string,
-  state: PropTypes.oneOfType([PropTypes.number, PropTypes.bool]),
   onUpdate: PropTypes.func,
-  t: PropTypes.func.isRequired,
+  id: PropTypes.string,
+  state: PropTypes.oneOfType([PropTypes.number, PropTypes.bool]),
 };
 
 export default withTranslation()(TransectLimiter);

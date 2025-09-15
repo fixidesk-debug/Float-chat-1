@@ -289,7 +289,7 @@ class Class4Plotter(Plotter):
             loc="lower left",
             bbox_to_anchor=(0.05, 0.05),
         )
-        for legobj in leg.legend_handles:
+        for legobj in leg.legendHandles:
             legobj.set_linewidth(4.0)
 
         names = [

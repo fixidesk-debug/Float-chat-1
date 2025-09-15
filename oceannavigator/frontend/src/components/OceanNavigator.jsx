@@ -23,7 +23,6 @@ import TrackWindow from "./TrackWindow.jsx";
 import Permalink from "./Permalink.jsx";
 import ToggleLanguage from "./ToggleLanguage.jsx";
 import LinkButton from "./LinkButton.jsx";
-
 import { withTranslation } from "react-i18next";
 import AnnotationButton from "./AnnotationButton.jsx";
 
@@ -59,6 +58,7 @@ function OceanNavigator(props) {
     modalType: "",
     showDrawingTools: false,
     showObservationTools: false,
+    showDatasetSearch: false,
   });
   const [mapState, setMapState] = useState({});
   const [plotData, setPlotData] = useState({});
@@ -136,6 +136,13 @@ function OceanNavigator(props) {
         break;
       case "clearFeatures":
         mapRef.current.removeFeatures("all");
+        break;
+      case "showDatasetSearch":
+        setUiSettings((prevUiSettings) => ({
+          ...prevUiSettings,
+          showModal: true,
+          modalType: "datasetSearch",
+        }));
         break;
       case "resetMap":
         mapRef.current.resetMap();
@@ -239,12 +246,6 @@ function OceanNavigator(props) {
       };
     });
   };
-const swapViews = () => {
-  // Swap dataset0 and dataset1
-  const tempDataset = dataset0;
-  setDataset0(dataset1);
-  setDataset1(tempDataset);
-};
 
   const updateMapSettings = (key, value) => {
     setMapSettings((prevMapSettings) => {
@@ -294,6 +295,7 @@ const swapViews = () => {
   let modalTitle = "";
   let modalSize = "lg";
   switch (uiSettings.modalType) {
+
     case "Point":
       modalBodyContent = (
         <PointWindow
@@ -322,12 +324,11 @@ const swapViews = () => {
           names={names}
           onUpdate={updateDataset0}
           updateDataset0={updateDataset0}
-          updateDataset1={updateDataset1}
+          updateDataset1={updateDataset0}
           init={subquery}
           action={action}
           dataset_compare={compareDatasets}
           setCompareDatasets={setCompareDatasets}
-          swapViews={swapViews}
         />
       );
 
@@ -354,7 +355,6 @@ const swapViews = () => {
           action={action}
           dataset_compare={compareDatasets}
           setCompareDatasets={setCompareDatasets}
-          swapViews={swapViews}
         />
       );
 
@@ -491,11 +491,7 @@ const swapViews = () => {
         action={action}
       />
       <LinkButton action={action} />
-      <MapTools
-        uiSettings={uiSettings}
-        updateUI={updateUI}
-        action={action}
-      />
+      <MapTools uiSettings={uiSettings} updateUI={updateUI} action={action} />
       <Modal
         show={uiSettings.showModal}
         onHide={closeModal}
