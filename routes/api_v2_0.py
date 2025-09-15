@@ -19,6 +19,10 @@ from PIL import Image
 from shapely.geometry import LinearRing, Point, Polygon
 from sqlalchemy import exc, func
 from sqlalchemy.orm import Session
+import os
+from pathlib import Path as FilePath
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
+import pickle
 
 import data.class4 as class4
 import data.observational.queries as ob_queries
@@ -37,7 +41,7 @@ from data.observational import (
 )
 from data.sqlite_database import SQLiteDatabase
 from data.utils import get_data_vars_from_equation, time_index_to_datetime
-from oceannavigator.dataset_config import DatasetConfig
+from oceannavigator.dataset_config import DatasetConfig, VariableConfig
 from oceannavigator.log import log
 from oceannavigator.settings import get_settings
 from plotting.class4 import Class4Plotter
@@ -58,6 +62,7 @@ from plotting.track import TrackPlotter
 from plotting.transect import TransectPlotter
 from plotting.ts import TemperatureSalinityPlotter
 from utils.errors import ClientError
+from typing import Optional
 
 FAILURE = ClientError("Bad API usage")
 MAX_CACHE = 315360000
@@ -124,7 +129,7 @@ def generate_script(
 @router.get("/datasets")
 def datasets():
     """
-    List of available datasets w/ some metadata.
+    List of available datasets w/ complete metadata.
     """
     data = []
     for key in DatasetConfig.get_datasets():
@@ -141,6 +146,13 @@ def datasets():
                 "subgroup": config.subgroup,
                 "time_dim_units": config.time_dim_units,
                 "default_location": config.default_location,
+                "depth": 0,
+                "time": -1,
+                "starttime": -1,
+                "variable": "none",
+                "quiverVariable": "none",
+                "quiverDensity": 0,
+                "variable_scale": "none",
             }
         )
     return data
@@ -441,6 +453,286 @@ def class4_data(
     return JSONResponse(data, headers={"Cache-Control": f"max-age={MAX_CACHE}"})
 
 
+@router.get("/datasets/variables/all")
+def get_all_variables():
+    """
+    returns a list of unique variables available in the datasets
+    """
+    all_variables = {}
+    dataset_keys = DatasetConfig.get_datasets()
+
+    for dataset_key in dataset_keys:
+        config = DatasetConfig(dataset_key)
+
+        if hasattr(config, "variables"):
+            for var_key in config.variables:
+                if not config.variable[var_key].is_hidden:
+                    var_name = config.variable[var_key].name
+                    if var_key not in all_variables:
+                        all_variables[var_key] = {
+                            "id": var_key,
+                            "name": var_name,
+                            "units": getattr(config.variable[var_key], "units", ""),
+                            "datasets": [dataset_key],
+                        }
+                    else:
+                        all_variables[var_key]["datasets"].append(dataset_key)
+    return {"data": list(all_variables.values())}
+
+
+@router.get("/datasets/filter/variable")
+def filter_datasets_by_variable(
+    variable: str = Query(description="Variable to filter by"),
+    dataset_ids: str = Query(description="Comma-separated dataset IDs to filter from"),
+):
+    """
+    Returns matching dataset IDs and their variable scales.
+    """
+    dataset_id_list = [id.strip() for id in dataset_ids.split(",") if id.strip()]
+
+    matching_datasets = []
+
+    for dataset_id in dataset_id_list:
+        try:
+            config = DatasetConfig(dataset_id)
+
+            # Check if variable exists in dataset
+            if variable in config.variables:
+                # Get variable scale
+                var_config = VariableConfig(config, variable)
+                scale = var_config.scale
+                if isinstance(scale, (list, tuple)) and len(scale) == 2:
+                    variable_scale = f"{scale[0]},{scale[1]}"
+                else:
+                    variable_scale = str(scale)
+
+                matching_datasets.append(
+                    {
+                        "id": dataset_id,
+                        "variable": variable,
+                        "variable_scale": variable_scale,
+                    }
+                )
+            else:
+                # Check common variable mappings
+                common_variable_mappings = {
+                    "votemper": [
+                        "votemper",
+                        "temperature",
+                        "tos",
+                        "thetao",
+                        "sea_water_temperature",
+                    ],
+                    "temperature": [
+                        "votemper",
+                        "temperature",
+                        "tos",
+                        "thetao",
+                        "sea_water_temperature",
+                    ],
+                    "vosaline": [
+                        "vosaline",
+                        "salinity",
+                        "sos",
+                        "so",
+                        "sea_water_salinity",
+                    ],
+                    "salinity": [
+                        "vosaline",
+                        "salinity",
+                        "sos",
+                        "so",
+                        "sea_water_salinity",
+                    ],
+                    "vozocrtx": ["vozocrtx", "uos", "uo", "uVelocity"],
+                    "vomecrty": ["vomecrty", "vos", "vo", "vVelocity"],
+                }
+
+                if variable in common_variable_mappings:
+                    for alt_var in common_variable_mappings[variable]:
+                        if alt_var in config.variables:
+                            var_config = VariableConfig(config, alt_var)
+                            scale = var_config.scale
+                            if isinstance(scale, (list, tuple)) and len(scale) == 2:
+                                variable_scale = f"{scale[0]},{scale[1]}"
+                            else:
+                                variable_scale = str(scale)
+
+                            matching_datasets.append(
+                                {
+                                    "id": dataset_id,
+                                    "variable": alt_var,
+                                    "variable_scale": variable_scale,
+                                }
+                            )
+                            break
+        except:
+            continue
+
+    return {"datasets": matching_datasets}
+
+
+@router.get("/datasets/quiver-variables/all")
+def get_all_quiver_variables():
+    """
+    Returns all unique quiver/vector variables across all enabled datasets.
+    """
+    all_quiver_vars = {}
+    dataset_keys = DatasetConfig.get_datasets()
+    for dataset_key in dataset_keys:
+        config = DatasetConfig(dataset_key)
+
+        if hasattr(config, "vector_variables") and config.vector_variables:
+            for var_key in config.vector_variables.keys():
+                var_data = config.vector_variables[var_key]
+                var_name = var_data.get("name", var_key)
+                var_units = var_data.get("units", "")
+
+                if var_key not in all_quiver_vars:
+                    all_quiver_vars[var_key] = {
+                        "id": var_key,
+                        "name": var_name,
+                        "units": var_units,
+                        "datasets": [dataset_key],
+                    }
+                else:
+                    if dataset_key not in all_quiver_vars[var_key]["datasets"]:
+                        all_quiver_vars[var_key]["datasets"].append(dataset_key)
+
+    return {"data": list(all_quiver_vars.values())}
+
+
+@router.get("/datasets/filter/quiver_variable")
+def filter_datasets_by_quiver_variable(
+    quiver_variable: str = Query(description="Quiver variable to filter by"),
+    dataset_ids: str = Query(description="Comma-separated dataset IDs to filter from"),
+):
+    """
+    Returns matching dataset IDs and quiver variable info.
+    """
+    dataset_id_list = [id.strip() for id in dataset_ids.split(",") if id.strip()]
+
+    matching_datasets = []
+
+    for dataset_id in dataset_id_list:
+        try:
+            config = DatasetConfig(dataset_id)
+
+            if (
+                quiver_variable in config.vector_variables
+                or (
+                    quiver_variable == "magwatervel"
+                    and "current_speed" in config.vector_variables
+                )
+            ) and getattr(config, "model_class", "") == "Mercator":
+
+                matching_datasets.append(
+                    {
+                        "id": dataset_id,
+                        "quiverVariable": quiver_variable,
+                    }
+                )
+        except:
+            continue
+
+    return {"datasets": matching_datasets}
+
+
+@router.get("/datasets/filter/depth")
+def filter_datasets_by_depth(
+    has_depth: str = Query(description="Depth requirement: 'yes', 'no'"),
+    dataset_ids: str = Query(description="Comma-separated dataset IDs to filter from"),
+):
+    """
+    Returns only matching dataset IDs for depth filter.
+    """
+    dataset_id_list = [id.strip() for id in dataset_ids.split(",") if id.strip()]
+
+    matching_dataset_ids = []
+
+    for dataset_id in dataset_id_list:
+        try:
+            config = DatasetConfig(dataset_id)
+            with SQLiteDatabase(config.url) as db:
+                dims = db.get_all_dimensions()
+                has_depth_dims = "yes" if "depth" in dims else "no"
+                if has_depth == has_depth_dims:
+                    matching_dataset_ids.append(dataset_id)
+        except:
+            continue
+
+    return {"dataset_ids": matching_dataset_ids}
+
+
+@router.get("/datasets/filter/date")
+def filter_datasets_by_date(
+    target_date: str = Query(description="Target date in ISO format"),
+    dataset_ids: str = Query(description="Comma-separated dataset IDs to filter from"),
+):
+    """
+    Returns only matching dataset IDs for date filter.
+    """
+    dataset_id_list = [id.strip() for id in dataset_ids.split(",") if id.strip()]
+
+    matching_dataset_ids = []
+    parsed_date = dateparse(target_date)
+
+    for dataset_id in dataset_id_list:
+        try:
+            config = DatasetConfig(dataset_id)
+            with SQLiteDatabase(config.url) as db:
+                sample_var = config.variables[0]
+                vals = db.get_timestamps(sample_var)
+                if not vals:
+                    continue
+
+                time_dim_units = config.time_dim_units
+                converted_times = time_index_to_datetime(vals, time_dim_units)
+
+                if any(dt.date() == parsed_date.date() for dt in converted_times):
+                    matching_dataset_ids.append(dataset_id)
+        except:
+            continue
+
+    return {"dataset_ids": matching_dataset_ids}
+
+
+@router.get("/datasets/filter/location")
+def filter_datasets_by_location(
+    latitude: float = Query(description="Latitude coordinate"),
+    longitude: float = Query(description="Longitude coordinate"),
+    dataset_ids: str = Query(description="Comma-separated dataset IDs to filter from"),
+):
+    """
+    Returns only matching dataset IDs for location filter.
+    """
+    dataset_id_list = [id.strip() for id in dataset_ids.split(",") if id.strip()]
+
+    point = Point([longitude, latitude])
+    shapes_dir = FilePath("data/misc/dataset_shapes")
+
+    matching_dataset_ids = []
+
+    for dataset_id in dataset_id_list:
+        try:
+            config = DatasetConfig(dataset_id)
+            name = config.name.strip().replace(" ", "_") + ".pkl"
+            path = shapes_dir / name
+
+            if not path.exists():
+                continue
+
+            with open(path, "rb") as f:
+                poly = pickle.load(f)
+
+            if poly.contains(point):
+                matching_dataset_ids.append(dataset_id)
+        except:
+            continue
+
+    return {"dataset_ids": matching_dataset_ids}
+
+
 @router.get("/class4/{class4_type}")
 def class4_file(
     class4_type: str = Path(
@@ -493,7 +785,7 @@ def subset_query(
     subset_filename = None
 
     args = {**request.path_params, **request.query_params}
-   
+
     if "area" in args.keys():
         # Predefined area selected
         area = args.get("area")
@@ -514,7 +806,7 @@ def subset_query(
         timestamp=int(time_range[0]),
         endtime=int(time_range[1]),
     ) as dataset:
-        
+
         working_dir, subset_filename = dataset.nc_data.subset(args)
 
     return FileResponse(
